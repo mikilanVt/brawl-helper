@@ -1,5 +1,5 @@
-import {fighters, ranked, maps, modes, teams, pickOrder, used, advance, step, replay, stars} from './draft.mjs';
-import {pickRanks, banRanks, guideUrl, weights, banWeights} from './engine.mjs';
+import {fighters, ranked, maps, modes, teams, pickOrder, other, advance, step, replay, stars} from './draft.mjs?v=2';
+import {pickRanks, banRanks, guideUrl, weights, banWeights} from './engine.mjs?v=2';
 import {GUIDE_RULES, GUIDE_PROFILES, SYNERGIES} from './data/guide.mjs';
 import {ASH_SOURCE, ASH_TIERS} from './data/meta.mjs';
 import {MAP_SOURCES} from './data/maps.mjs';
@@ -65,7 +65,7 @@ function order() {
   const b = state.first ? 'Соперник' : 'Второй пик';
   return `<div class="order ${state.first ? '' : 'neutral'}">
     <span class="section-mini">Порядок пиков</span>
-    <div class="sequence">${pickOrder(first).map((side,i) => `<span class="token ${side} ${state.picking && i === state.picks.length ? 'current' : ''}" aria-label="${i+1} · ${side === 'us' ? a : b}">${i+1}</span>`).join('')}</div>
+    <div class="sequence">${pickOrder(first).map((side,i) => `<span class="token ${side}" aria-label="${i+1} · ${side === 'us' ? a : b}">${i+1}</span>`).join('')}</div>
     <div class="legend"><span><i class="swatch us"></i>${a}</span><span><i class="swatch them"></i>${b}</span></div>
   </div>`;
 }
@@ -106,23 +106,23 @@ function teamBoard(side) {
     if (who !== side) return '';
     const b = fighters.get(state.picks[i]);
     if (b) return `<button class="slot filled" data-act="profile" data-id="${b.id}" title="Пик ${i+1}">${avatar(b)}<strong>${b.ru}</strong></button>`;
-    return `<span class="slot ${state.picking && state.picks.length === i ? 'active' : ''}">Пик ${i+1}</span>`;
+    return `<span class="slot ${state.picks.length === i ? 'active' : ''}">Пик ${i+1}</span>`;
   }).join('');
   const chips = state.bans[side].map(id => {
     const name = fighters.get(id).ru;
-    return state.picking ? `<span class="ban-chip">${name}</span>` :
-      `<button class="ban-chip" data-act="unban" data-team="${side}" data-id="${id}" aria-label="Снять бан ${name}">${name}${icon('x')}</button>`;
+    return `<button class="ban-chip" data-act="unban" data-team="${side}" data-id="${id}" aria-label="Снять бан ${name} · ${teams[side]}">${name}${icon('x')}</button>`;
   }).join('');
-  return `<div class="team-board">
-    <div class="board-title ${ink(side)}">${teams[side]}</div><div class="slots">${slots}</div>
+  return `<div class="team-board ${side}">
+    <h3 class="board-title ${ink(side)}">${teams[side]}</h3><div class="slots">${slots}</div>
     <div class="ban-chips"><span class="ban-empty">Баны ${state.bans[side].length}/3</span>${chips}</div></div>`;
 }
-function board(m, done) {
-  return `<aside class="stack-right panel board">
-    <button class="map-banner" data-act="mapStats" title="Статистика карты"><img src="${mapImage(m)}" alt=""><span><strong>${m.ru}</strong><small>${modes.get(m.mode).name} · ${m.name}</small></span></button>
-    ${done ? '' : teamBoard('us') + teamBoard('them') }${order()}<p class="board-map-tip">${m.note}</p>
-    <button class="light-button" data-act="mapStats">Статистика карты</button>
-  </aside>`;
+function board(m) {
+  return `<section class="match-board panel" aria-label="Карта и составы">
+    <button class="match-map" data-act="mapStats"><img src="${mapImage(m)}" alt=""><span>
+      <small>${modes.get(m.mode).name}</small><strong>${m.ru}</strong><span>${m.name} · ${icon('info')}</span>
+    </span></button>
+    ${teamBoard('us') + teamBoard('them')}
+  </section>`;
 }
 function shortReason(row) {
   const {b,duels,ban} = row;
@@ -148,67 +148,117 @@ function shortReason(row) {
   if (b.traits.includes('peel')) return role + ' · защита союзников';
   return role + ' · ' + b.name;
 }
-function recommendations(list, action) {
-  return `<div class="rec-list">${list.map((row,i) => {
-    const {b,score,ban} = row;
-    return `<div class="rec"><span class="place">${i+1}</span>${avatar(b)}
-      <div class="rec-copy"><span class="name">${b.ru} ${rating(b)}</span><small>${shortReason(row)}</small></div>
-      <span class="score">${scoreText(score)}<small>из 100</small></span>
-      <button class="detail-btn" data-act="why" data-kind="${ban ? 'ban' : 'pick'}" data-id="${b.id}" aria-label="Почему ${b.ru}?" title="Почему ${b.ru}?">${icon('info')}</button>
-      ${action ? `<button class="rec-use" data-act="${action}" data-team="us" data-id="${b.id}" aria-label="${ban ? 'Забанить' : 'Выбрать'} ${b.ru}">${ban ? 'В бан' : cursorTeam() === 'us' ? 'Взять' : 'Указать'}</button>` : ''}
-    </div>`;
-  }).join('')}</div>`;
+const rarities = {
+  rare:'Редкие', 'super-rare':'Сверхредкие', epic:'Эпические',
+  mythic:'Мифические', legendary:'Легендарные', 'ultra-legendary':'Ультралегендарные'
+};
+const groupOf = b => b.id === 'shelly' ? 'rare' : b.rarity;
+const orderByRarity = Object.keys(rarities);
+const roster = [...fighters.values()].sort((a,b) =>
+  orderByRarity.indexOf(groupOf(a)) - orderByRarity.indexOf(groupOf(b)) || a.gameId-b.gameId);
+const sideName = side => side === 'us' ? 'Мы' : 'Соперник';
+let banSide = 'us';
+let rosterQuery = '';
+let rosterGroup = '';
+
+function toolsBar() {
+  const next = cursorTeam();
+  const turn = next ? `<span class="mouse-key">ЛКМ</span> Пик ${state.picks.length+1}/6 · <b class="${ink(next)}">${sideName(next)}</b>` :
+    `${icon('check')} Драфт завершён`;
+  return `<div class="draft-tools panel">
+    <div class="turn" aria-live="polite">${turn}</div>
+    <div class="ban-control">
+      <span class="mouse-key">ПКМ</span> ${icon('ban')} Бан
+      <div class="team-switch" role="group" aria-label="Чей бан записать">
+        ${['us','them'].map(side=>`<button class="${side}" aria-pressed="${side === banSide}" data-act="banTeam" data-team="${side}">${sideName(side)} ${state.bans[side].length}/3</button>`).join('')}
+      </div>
+    </div>
+    <div class="draft-links">
+      <button data-act="draftTop">Топ-10</button>
+      <button data-act="find" title="Поиск бойца (/)">${icon('search')} <span>Поиск</span></button>
+      ${back()}
+    </div>
+  </div>`;
 }
-function banPhase() {
-  const ourFull = state.bans.us.length === 3;
-  const plan = bans.opener ? `Оставь открытым первый пик <b>${bans.opener.ru}</b>. Убери опасные ответы и сильный шестой пик.` :
-    'Соперник пикает первым. Убери его сильнейшие стартовые варианты на этой карте.';
-  const buttons = ['us','them'].map(side => state.bans[side].length < 3 ?
-    `<button class="sub-button ${ink(side)}" data-act="searchBan" data-team="${side}">${icon('plus')}${side === 'us' ? 'Наш бан' : 'Бан соперника'} ${state.bans[side].length}/3</button>` : '').join('');
-  return `<section class="panel work-panel ban-panel"><div class="eyebrow ban-color">Баны · наша команда</div>
-    <h2>${ourFull ? 'Наши баны записаны' : 'Кого забанить?'}</h2>
-    <p class="intro">${ourFull ? 'Добавь известные баны соперника или начни пики.' : plan}</p>
-    ${ourFull ? '' : recommendations(bans.list.slice(0,4),'ban')}
-    <div class="buttons">${buttons}</div>
-    <div class="action-line">${back()}<button class="primary" data-act="start">Перейти к пикам</button></div>
-  </section><section class="panel work-panel preview"><div class="eyebrow">Первый пик · ${teams[state.first]}</div>
-    <h2>${state.first === 'us' ? 'Кого взять первым?' : 'Кого может взять соперник?'}</h2>
-    ${recommendations(picks.slice(0,3))}</section>`;
+
+function fighterTile(b, row, index) {
+  const turn = state.picks.indexOf(b.id);
+  const blocked = state.bans.us.includes(b.id) || state.bans.them.includes(b.id);
+  const tag = turn >= 0 ? 'Пик '+(turn+1) : blocked ? 'Бан' : '';
+  const status = turn >= 0 ? pickOrder(state.first)[turn] : blocked ? 'banned' : '';
+  const title = row ? shortReason(row) : b.name;
+  const canPick = !tag && state.picks.length < 6;
+  return `<article class="fighter-tile ${status}" data-fighter="${b.id}">
+    <button class="fighter-hit" data-act="pick" data-id="${b.id}" aria-disabled="${!canPick}"
+      aria-label="${tag || 'Выбрать'} ${b.ru}" title="${b.ru} · ${title} · ★ ${stars.get(b.id)}/6">
+      ${avatar(b)}
+      ${row ? `<span class="rank-num">${index+1}</span>` : ''}
+      ${tag ? `<span class="used-tag">${tag}</span>` : ''}
+      <strong>${b.ru}</strong>
+    </button>
+    ${row ? `<button class="tile-score" data-act="why" data-id="${b.id}" data-kind="${row.ban ? 'ban' : 'pick'}" title="Почему ${b.ru}?" aria-label="Почему ${b.ru}? ${scoreText(row.score)} из 100">${scoreText(row.score)} ${icon('info')}</button>` : ''}
+    ${turn < 0 && state.bans[banSide].length < 3 ? `<button class="tile-ban" data-act="ban" data-id="${b.id}" title="В бан" aria-label="Забанить ${b.ru}">${icon('ban')}</button>` : ''}
+  </article>`;
 }
-function pickPhase() {
-  const ours = cursorTeam() === 'us';
-  const n = state.picks.length + 1;
-  return `<section class="panel work-panel"><div class="eyebrow ${ink(cursorTeam())}">Пик ${n} из 6 · ${teams[cursorTeam()]}</div>
-    <h2>${ours ? 'Кого взять?' : 'Кого взял соперник?'}</h2>
-    <p class="intro">${ours ? 'Выбери бойца из рекомендаций или найди его в списке.' : 'Ниже самые сильные варианты для соперника. Укажи его фактический выбор.'}</p>
-    <div class="action-line"><button class="primary" data-act="searchPick">${icon('search')}Найти бойца</button>${back()}</div>
-    ${recommendations(picks.slice(0,6),'pick')}
+
+function recommendations(list,kind,title,note) {
+  return `<section class="rank-panel panel ${kind}">
+    <div class="rank-title"><h2>${icon(kind === 'bans' ? 'ban' : 'swords')}${title}</h2><p>${note}</p></div>
+    <div class="rank-grid">${list.slice(0,10).map((row,i) => fighterTile(row.b,row,i)).join('')}</div>
   </section>`;
 }
+function inlineRoster() {
+  return `<section class="panel inline-roster" id="inline-roster">
+    <div class="roster-header"><h2>Все бойцы <span id="roster-count"></span></h2>
+      <div class="filter-bar"><label class="search-box">${icon('search')}<input type="search" id="roster-query" placeholder="Имя RU / EN" aria-label="Поиск по всем бойцам" autocomplete="off"></label>
+      <select id="roster-group" aria-label="Редкость"><option value="">Все редкости</option>
+      ${Object.entries(rarities).map(([id,label])=>`<option value="${id}">${label}</option>`).join('')}</select></div></div>
+    <div id="roster-results"></div>
+  </section>`;
+}
+function filterRoster() {
+  const q = normalize(rosterQuery);
+  const list = roster.filter(b => (!rosterGroup || rosterGroup === groupOf(b)) && matches(b,q));
+  const groups = Object.entries(rarities).map(([group,label]) => {
+    const members = list.filter(b => groupOf(b) === group);
+    return members.length ? `<div class="rarity-group ${group}"><h3>${label}</h3>
+      <div class="fighter-grid">${members.map(b=>fighterTile(b)).join('')}</div></div>` : '';
+  });
+  document.getElementById('roster-count').textContent = list.length;
+  document.getElementById('roster-results').innerHTML = list.length ? groups.join('') :
+    '<p class="no-results">Нет совпадений. <button class="light-button" data-act="clearRoster">Очистить фильтры</button></p>';
+}
 function draft() {
-  const m = maps.get(state.map), done = state.picks.length === 6;
-  picks = pickRanks(state);
-  let content;
-  if (done) {
-    content = `<section class="panel work-panel"><div class="eyebrow">Все 6 пиков</div><h2>Драфт завершён</h2>
-      <div class="done-teams">${teamBoard('us')}${teamBoard('them')}</div>
-      <div class="action-line">${back()}<button class="primary" data-act="reset">Новый драфт</button></div></section>`;
-  } else if (state.picking) {
-    content = pickPhase();
-  } else {
-    bans = banRanks(state);
-    content = banPhase();
-  }
-  return `<div class="layout"><div class="work">${content}</div>${board(m,done)}</div>`;
+  const done = state.picks.length === 6;
+  // Keep the sixth decision available for review after the last pick.
+  picks = pickRanks(done ? {...state,picks:state.picks.slice(0,5)} : state);
+  bans = banRanks(state);
+  const banNote = bans.opener ?
+    `${state.picks.length ? 'Наш первый пик' : 'Оставь для первого пика'} · <b>${bans.opener.ru}</b>` :
+    'Для нашей команды · сильные первые пики соперника';
+  const pickNote = done ? 'Рекомендации перед шестым пиком' :
+    `Ход ${state.picks.length+1}/6 · <b class="${ink(cursorTeam())}">${cursorTeam() === 'us' ? 'Моя команда' : 'Варианты соперника'}</b>`;
+  return `${board(maps.get(state.map))}${toolsBar()}
+    <div class="draft-stack" id="draft-lists">
+      ${recommendations(bans.list,'bans','Топ-10 банов',banNote)}
+      ${recommendations(picks,'picks','Топ-10 пиков',pickNote)}
+      ${inlineRoster()}
+    </div>`;
 }
 function render() {
   const current = step(state);
   document.body.classList.toggle('in-draft',current === 3);
+  if (current === 3 && state.bans[banSide].length === 3 && state.bans[other(banSide)].length < 3) banSide = other(banSide);
   workspace.innerHTML = progress(current) + (current < 3 ? setup(current) : draft());
-  document.getElementById('announcement').textContent = workspace.querySelector('h2').textContent;
+  if (current === 3) {
+    const query = document.getElementById('roster-query'), group = document.getElementById('roster-group');
+    query.value = rosterQuery;
+    group.value = rosterGroup;
+    query.oninput = () => {rosterQuery = query.value; filterRoster();};
+    group.onchange = () => {rosterGroup = group.value; filterRoster();};
+    filterRoster();
+  }
 }
-
-
 function modal(title,html) {
   document.getElementById('dialog-title').textContent = title;
   dialogBody.innerHTML = html;
@@ -254,7 +304,9 @@ function why(row) {
   const seconds = rule.seconds;
   const stamp = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2,'0');
   const banRate = m.banRates[b.id];
-  const pairs = !row.ban && state.picks.filter((id,i) => pickOrder(state.first)[i] === cursorTeam()
+  const order = pickOrder(state.first);
+  const turn = Math.min(state.picks.length,order.length-1);
+  const pairs = !row.ban && state.picks.filter((id,i) => i < turn && order[i] === order[turn]
     && (SYNERGIES[b.id]?.includes(id) || SYNERGIES[id]?.includes(b.id)));
   modal(`${row.ban ? 'Бан' : 'Пик'} · ${scoreText(row.score)} из 100`, `${head(b)}
     <div class="reason"><p>${rule.text}</p>${link(guideUrl(rule),'Bobby · часть '+rule.part+' · '+stamp)}</div>
@@ -301,6 +353,8 @@ function sources() {
     ['https://www.brawlpick.app/','BrawlPick','19 пар из смешанной выборки с пониженным весом.'],
     ['https://supercell.com/brawlstars/en/blog/game-updates/release-notes-november-2026/','Supercell · обновления','Механики новых бойцов. В карточках есть ссылки на соответствующие обновления.'],
     ['https://www.brawlplanet.com/powerleague/masters','Brawl Planet','Громожабы доступны вручную. В рейтинговой выборке на дату среза за них нет боёв.'],
+    ['https://brawlify.com/brawlers','Brawlify · редкость','Шелли входит в группу редких для удобства выбора.'],
+    ['https://powerleagueprodigy.com/plprodigy','PL Prodigy','Пример управления банами правой кнопкой мыши.'],
     ['https://github.com/Brawlify/CDN','Brawlify','Портреты бойцов и схемы карт.'],
     ['https://creators.supercell.com/en/features/fankit','Supercell Fan Kit','Игровые иллюстрации.']
   ];
@@ -317,29 +371,19 @@ function sources() {
 }
 
 const normalize = s => s.toLocaleLowerCase().replaceAll('ё','е').replace(/[^a-zа-я0-9]/g,'');
-const aliases = {'mr-p':'мистер п мр п','8-bit':'8 бит','r-t':'рт','glowy':'глоуберт glowbert','surge':'сурж сердж','crow':'кроу','rico':'рикошет','ruffs':'раффс','starr-nova':'стар нова','el-primo':'эльпримо','emz':'эмз','larry-lawrie':'ларри лори лоурии'};
+const aliases = {'shelly':'шели шелли','mr-p':'мистер п мр п','8-bit':'8 бит','r-t':'рт','glowy':'глоуберт glowbert','surge':'сурж сердж','crow':'кроу','rico':'рикошет','ruffs':'раффс','starr-nova':'стар нова','el-primo':'эльпримо','emz':'эмз','larry-lawrie':'ларри лори лоурии'};
+const matches = (b,q) => [b.name,b.ru,b.id,aliases[b.id] || ''].some(name => normalize(name).includes(q));
 function refreshCatalog() {
-  const {list,role,query,action,team} = picker;
-  const q = normalize(query);
-  const found = list.filter(b => (!role || b.roles.includes(role) || GUIDE_PROFILES[role]?.includes(b.id))
-    && [b.name,b.ru,b.id,aliases[b.id] || ''].some(name => normalize(name).includes(q)));
+  const q = normalize(picker.query);
+  const found = roster.filter(b => (!picker.role || b.roles.includes(picker.role) || GUIDE_PROFILES[picker.role]?.includes(b.id)) && matches(b,q));
   const results = document.getElementById('results');
-  results.innerHTML = found.length ? `<div class="catalog-grid">${found.map(b => `<button class="catalog-item" data-act="${action}" data-team="${team}" data-id="${b.id}">
-    ${avatar(b)}<span><strong>${b.ru}</strong><small>${b.name} · ★${stars.get(b.id)}${b.rankedSample === false ? ' · вручную' : ''}</small>
-    ${picker.points.has(b.id) ? `<small class="rank-score">${scoreText(picker.points.get(b.id))} / 100</small>` : ''}</span></button>`).join('')}</div>` :
-    '<p class="no-results">Бойцов с таким именем и ролью нет среди доступных.</p>';
+  results.innerHTML = found.length ? `<div class="catalog-grid">${found.map(b => `<button class="catalog-item" data-act="profile" data-id="${b.id}">
+    ${avatar(b)}<span><strong>${b.ru}</strong><small>${b.name} · ★${stars.get(b.id)}${b.rankedSample === false ? ' · вручную' : ''}</small></span></button>`).join('')}</div>` :
+    '<p class="no-results">Бойцов с таким именем и ролью нет.</p>';
 }
-function catalog(action,team,restore = false) {
-  if (!restore) {
-    const exclude = action === 'pick' ? used(state) : new Set(action === 'ban' ? state.bans[team] : []);
-    const scores = action === 'pick' ? picks : action === 'ban' && team === 'us' ? bans.list : [];
-    const points = new Map(scores.map(row => [row.b.id, row.score]));
-    const list = [...fighters.values()].filter(b => !exclude.has(b.id))
-      .sort((a,b) => (points.get(b.id) ?? -1) - (points.get(a.id) ?? -1)
-        || stars.get(b.id) - stars.get(a.id) || a.ru.localeCompare(b.ru,'ru'));
-    picker = {action,team,list,points,role:'',query:''};
-  }
-  const title = action === 'ban' ? 'Бан · ' + teams[team] : action === 'pick' ? 'Пик · ' + teams[team] : 'Все бойцы';
+function catalog(restore = false) {
+  if (!restore) picker = {role:'',query:''};
+  const title = 'Все бойцы';
   modal(title,`<div class="filter-bar"><label class="search-box">${icon('search')}<input id="query" type="search" aria-label="Поиск бойца" placeholder="Имя RU / EN" autocomplete="off"></label>
     <select id="role" aria-label="Фильтр ролей"><option value="">Все роли</option>${Object.entries(roles).map(([id,r]) => `<option value="${id}">${r}</option>`).join('')}</select></div>
     <div id="results"></div>`);
@@ -358,27 +402,77 @@ function catalog(action,team,restore = false) {
 function save() {
   try { localStorage.setItem(key,JSON.stringify(events)); } catch { /* Private browsing can restrict storage. */ }
 }
+let notification;
+function notify(text) {
+  const bar = document.getElementById('announcement');
+  clearTimeout(notification);
+  bar.textContent = text;
+  if (text) notification = setTimeout(() => {bar.textContent = '';},2400);
+}
 function move(type,id,team) {
   const event = {type,id,team};
   const next = advance(state,event);
-  if (next === state) return;
+  if (next === state) {
+    if (state.picks.includes(id)) return notify('Этот боец уже выбран.');
+    if (type === 'ban') return notify(state.bans[team].length === 3 ? 'У этой команды три бана. Сними один в составе команды.' : 'Этот бан уже записан.');
+    if (type === 'pick') return notify(state.picks.length === 6 ? 'Драфт завершён. Нажми «Назад», чтобы изменить пик.' : 'У этого бойца есть бан. Его можно снять в составе команды.');
+    return;
+  }
+  const inDraft = step(state) === 3;
+  const previousSide = banSide;
+  const who = type === 'pick' ? cursorTeam() : team;
   state = next;
   events.push(event);
   if (dialog.open) dialog.close();
   save();
+  if (type === 'unban') banSide = team;
   render();
+  if (inDraft) {
+    const action = type === 'ban' ? 'Бан' : type === 'pick' ? 'Пик '+state.picks.length : 'Бан снят';
+    const change = type === 'ban' && previousSide !== banSide ? `. Следующий бан · ${sideName(banSide)}` : '';
+    notify(`${action} · ${sideName(who)} · ${fighters.get(id).ru}${change}`);
+    if (type === 'pick' && state.picks.length === 6) workspace.scrollIntoView();
+    return;
+  }
   workspace.focus({preventScroll:true});
-  if (state.map || window.matchMedia('(max-width:760px)').matches) workspace.scrollIntoView();
+  if (state.map || matchMedia('(max-width:760px)').matches) workspace.scrollIntoView();
 }
 function rewind(count) {
   if (dialog.open) dialog.close();
+  const undone = events[count];
   ({state,events} = replay(events.slice(0,Math.max(count,0))));
+  if (!state.map) {
+    banSide = 'us';
+    rosterQuery = '';
+    rosterGroup = '';
+    notify('');
+  } else {
+    if (undone.team) banSide = undone.team;
+    notify('Отменено · ' + fighters.get(undone.id).ru);
+  }
   save();
   render();
   workspace.focus({preventScroll:true});
   if (count === 0) window.scrollTo(0,0);
-  else workspace.scrollIntoView();
+  else if (!state.map) workspace.scrollIntoView();
 }
+function focusSearch() {
+  document.getElementById('inline-roster').scrollIntoView();
+  const field = document.getElementById('roster-query');
+  field.focus({preventScroll:true});
+  field.select();
+}
+document.addEventListener('contextmenu', e => {
+  const tile = e.target.closest('[data-fighter]');
+  if (!tile) return;
+  e.preventDefault();
+  move('ban',tile.dataset.fighter,banSide);
+});
+document.addEventListener('keydown', e => {
+  if (!state.map || dialog.open || e.key !== '/' || e.target.matches('input,select')) return;
+  e.preventDefault();
+  focusSearch();
+});
 document.addEventListener('click', e => {
   const button = e.target.closest('button[data-act]');
   if (!button) return;
@@ -389,11 +483,21 @@ document.addEventListener('click', e => {
     case 'undo': return rewind(events.length - 1);
     case 'draft': return workspace.focus();
     case 'close': return dialog.close();
-    case 'catalog': return catalog('profile','');
-    case 'catalogBack': return catalog('profile','',true);
+    case 'catalog': return catalog();
+    case 'catalogBack': return catalog(true);
     case 'sources': return sources();
-    case 'searchBan': return catalog('ban',team);
-    case 'searchPick': return catalog('pick',cursorTeam());
+    case 'find': return focusSearch();
+    case 'draftTop': return workspace.scrollIntoView();
+    case 'clearRoster':
+      rosterQuery = rosterGroup = '';
+      render();
+      return focusSearch();
+    case 'banTeam':
+      if (state.bans[team].length === 3) return notify('Три бана заполнены. Нажми × рядом с бойцом в составе команды.');
+      banSide = team;
+      button.parentElement.querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed',String(item === button)));
+      return;
+    case 'ban': return move('ban',id,banSide);
     case 'profile': return profile(fighters.get(id),button.classList.contains('catalog-item'));
     case 'mapStats': return mapStats();
     case 'why': return why((kind === 'ban' ? bans.list : picks).find(r => r.b.id === id));

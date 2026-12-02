@@ -1,4 +1,4 @@
-import {BRAWLERS} from './data/roster.mjs';
+import {BRAWLERS} from './data/roster.mjs?v=2';
 import {MAPS, MODES} from './data/maps.mjs';
 import {ASH_TIERS} from './data/meta.mjs';
 
@@ -10,7 +10,7 @@ export const stars = new Map(Object.entries(ASH_TIERS).flatMap(([n, ids]) => ids
 export const teams = {us: 'Моя команда', them: 'Противники'};
 export const other = side => side === 'us' ? 'them' : 'us';
 export const pickOrder = first => [first, other(first), other(first), first, first, other(first)];
-export const initial = () => ({first: null, mode: null, map: null, bans: {us: [], them: []}, picking: false, picks: []});
+export const initial = () => ({first: null, mode: null, map: null, bans: {us: [], them: []}, picks: []});
 export const used = s => new Set([...s.bans.us, ...s.bans.them, ...s.picks]);
 export const step = s => !s.first ? 0 : !s.mode ? 1 : !s.map ? 2 : 3;
 export const chosenBy = (s, side) => s.picks.filter((_, n) => pickOrder(s.first)[n] === side);
@@ -23,16 +23,15 @@ export function advance(s, event) {
     case 'side': return !s.first && (id === 'us' || id === 'them') ? {...s, first: id} : s;
     case 'mode': return s.first && !s.mode && modes.has(id) ? {...s, mode: id} : s;
     case 'map': return s.mode && !s.map && maps.get(id)?.mode === s.mode ? {...s, map: id} : s;
-    case 'start': return s.map && !s.picking ? {...s, picking: true} : s;
   }
   const b = fighters.get(id);
   if (!s.map || !b || b.ranked === false) return s;
   if (type === 'pick') {
-    return s.picking && s.picks.length < 6 && !used(s).has(id) ? {...s, picks: [...s.picks, id]} : s;
+    return s.picks.length < 6 && !used(s).has(id) ? {...s, picks: [...s.picks, id]} : s;
   }
-  if (s.picking || (team !== 'us' && team !== 'them')) return s;
+  if (team !== 'us' && team !== 'them') return s;
   const list = s.bans[team];
-  if (type === 'ban' && list.length < 3 && !list.includes(id)) {
+  if (type === 'ban' && list.length < 3 && !list.includes(id) && !s.picks.includes(id)) {
     return {...s, bans: {...s.bans, [team]: [...list, id]}};
   }
   if (type === 'unban' && list.includes(id)) {
@@ -45,6 +44,8 @@ export function replay(events) {
   const valid = [];
   if (Array.isArray(events)) {
     for (const event of events) {
+      // Older drafts stored a separate transition to the pick phase.
+      if (event?.type === 'start' && state.map) continue;
       const next = advance(state, event);
       if (next === state) break;
       state = next;

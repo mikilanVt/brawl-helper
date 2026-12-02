@@ -1,4 +1,4 @@
-import {ranked, fighters, maps, stars, used, other, pickOrder, chosenBy} from './draft.mjs';
+import {ranked, fighters, maps, stars, used, other, pickOrder, chosenBy} from './draft.mjs?v=2';
 import {GUIDE_RULES, GUIDE_PROFILES, GUIDE_EXAMPLES, COUNTERS, SYNERGIES} from './data/guide.mjs';
 import {MATCHUP_DATA} from './data/matchups.mjs';
 
@@ -176,9 +176,9 @@ export function pickRanks(state) {
 export function banRanks(state) {
   if (!state.map) return {list: [], opener: null};
   const map = maps.get(state.map);
-  const gone = new Set([...state.bans.us, ...state.bans.them]);
+  const gone = used(state);
   const openers = ordered(ranked.filter(b => !gone.has(b.id)).map(b => evaluate(b,map,1,[],[])));
-  const opener = state.first === 'us' ? openers[0]?.b : null;
+  const opener = state.first === 'us' ? fighters.get(state.picks[0]) || openers[0]?.b : null;
   const list = [];
   for (const opening of openers) {
     const b = opening.b;
